@@ -25,6 +25,7 @@ Thumbs.db
 AGENTS.md
 
 # Offline tooling / generator scripts and intermediate outputs
-scripts/
+/scripts/*
+!/scripts/optimize-project-images.mjs
 
 

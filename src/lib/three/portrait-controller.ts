@@ -118,8 +118,12 @@ function createPortrait(
     root.style.removeProperty('--portrait-size');
   }
 
-  const boot = async () => {
-    if (signal.aborted) return;
+  let heroInView = false;
+  let splashReady = !isSplashActive() || !!(window as Window & { __heroRevealed?: boolean }).__heroRevealed;
+  let pending: AbortController | null = null;
+  signal.addEventListener('abort', () => pending?.abort());
+
+  const boot = async (bootSignal: AbortSignal) => {
 
     // Probe before downloading three.js: no GPU → static portrait, nothing else fetched
     const tier = detectWebGL({ allowSoftware: forcedOn });
@@ -132,30 +136,30 @@ function createPortrait(
     try {
       mod = await import('./portrait');
     } catch {
-      if (!signal.aborted) root.dataset.state = 'fallback';
+      if (!bootSignal.aborted) root.dataset.state = 'fallback';
       return;
     }
-    if (signal.aborted) return;
+    if (bootSignal.aborted) return;
 
     let handle: PortraitHandle;
     try {
       handle = await mod.initPortrait(canvas, {
         reduced,
-        signal,
+        signal: bootSignal,
         tilt: !isTouch,
         onReady: () => {
-          if (signal.aborted) return;
+          if (signal.aborted || bootSignal.aborted) return;
           window.clearTimeout(placeholderTimer);
           root.dataset.state = 'live';
         },
       });
     } catch (err) {
-      if (signal.aborted) return;
+      if (bootSignal.aborted) return;
       console.warn('[portrait] WebGL init failed, using static fallback:', err);
       root.dataset.state = 'fallback';
       return;
     }
-    if (signal.aborted) {
+    if (bootSignal.aborted) {
       handle.dispose();
       return;
     }
@@ -171,20 +175,7 @@ function createPortrait(
     } else {
       void handle.assemble();
     }
-    handle.setActive(!document.hidden);
-
-    // --- visibility: only the on-screen WebGL context may run its loop ------
-    let heroInView = true;
-    const io = new IntersectionObserver(
-      ([entry]) => {
-        heroInView = entry.isIntersecting;
-        handle.setActive(heroInView && !document.hidden);
-      },
-      { threshold: 0.02 }
-    );
-    io.observe(hero);
-    signal.addEventListener('abort', () => io.disconnect());
-    document.addEventListener('visibilitychange', () => handle.setActive(heroInView && !document.hidden), { signal });
+    handle.setActive(heroInView && !document.hidden);
 
     // --- pointer → repulsion + tilt ----------------------------------------
     // The canvas is pointer-events:none; listen on the whole hero so the cloud reacts
@@ -256,34 +247,48 @@ function createPortrait(
     onPaletteChange(() => handle.syncPalette(true), signal);
   };
 
-  // On first visit the portrait sits behind the splash curtain. Hold the three.js bundle and
-  // the point cloud (~350 KB gzip combined) until the curtain starts lifting, so they never
-  // compete with fonts/CSS on the critical path — then boot WITH the reveal, so the assemble
-  // intro plays from its very beginning as the hero appears, exactly like a reload.
-  let bootStarted = false;
-  const startBoot = (withPlaceholder: boolean) => {
-    if (bootStarted || signal.aborted) return;
-    bootStarted = true;
-    if (withPlaceholder) {
-      // Safety path (splash never announced): cover the box immediately.
-      showPlaceholder();
-    } else {
-      // 800 ms covers typical bundle + point-cloud boot (including the 700 ms splash wipe)
-      // so normal reloads and first visits run the assemble intro instead of crossfading
-      // over static dots, while genuinely slow connections still get a placeholder.
+  const syncVisibility = () => {
+    if (signal.aborted) return;
+    const active = heroInView && !document.hidden;
+    if (state.handle) {
+      state.handle.setActive(active);
+    } else if (!active) {
+      pending?.abort();
+      pending = null;
+      window.clearTimeout(placeholderTimer);
+    } else if (splashReady && !pending && root.dataset.state !== 'fallback') {
+      pending = new AbortController();
       armPlaceholderTimer(800);
+      void boot(pending.signal);
     }
-    void boot();
   };
 
-  if (isSplashActive() && !(window as unknown as { __heroRevealed?: boolean }).__heroRevealed) {
-    window.addEventListener('splash:hero-reveal', () => startBoot(false), { once: true, signal });
-    // Safety net: if the splash never announces (e.g. its script failed), boot anyway.
-    const safetyTimer = window.setTimeout(() => startBoot(true), 5000);
+  if (typeof IntersectionObserver === 'undefined') {
+    root.dataset.state = 'fallback';
+    return state;
+  }
+  const io = new IntersectionObserver((entries) => {
+    heroInView = entries[entries.length - 1].isIntersecting;
+    syncVisibility();
+  }, { threshold: 0.02 });
+  io.observe(hero);
+  signal.addEventListener('abort', () => io.disconnect());
+  document.addEventListener('visibilitychange', syncVisibility, { signal });
+
+  if (!splashReady) {
+    const reveal = () => {
+      splashReady = true;
+      syncVisibility();
+    };
+    const safetyTimer = window.setTimeout(() => {
+      showPlaceholder();
+      reveal();
+    }, 5000);
+    window.addEventListener('splash:hero-reveal', () => {
+      window.clearTimeout(safetyTimer);
+      reveal();
+    }, { once: true, signal });
     signal.addEventListener('abort', () => window.clearTimeout(safetyTimer));
-  } else {
-    // Returning visitors, reloads, and subpages: boot straight away with the assemble intro.
-    startBoot(false);
   }
 
   return state;

@@ -24,15 +24,15 @@ export function detectWebGL(opts: { allowSoftware?: boolean } = {}): WebGLTier {
   try {
     const probe = document.createElement('canvas');
     const attrs: WebGLContextAttributes = { failIfMajorPerformanceCaveat: true };
-    const hw = (probe.getContext('webgl2', attrs) || probe.getContext('webgl', attrs)) as WebGLRenderingContext | null;
+    const hw = probe.getContext('webgl2', attrs);
     if (hw) {
       // Belt and braces: a browser configured to use a software ANGLE backend reports no caveat
       const software = SOFTWARE_RENDERER.test(rendererName(hw));
       hw.getExtension('WEBGL_lose_context')?.loseContext();
       return software ? 'software' : 'hardware';
     }
-    if (!opts.allowSoftware) return 'software'; // or none – both mean "don't try"; we never check which
-    const sw = (probe.getContext('webgl2') || probe.getContext('webgl')) as WebGLRenderingContext | null;
+    if (!opts.allowSoftware) return 'none';
+    const sw = probe.getContext('webgl2');
     if (!sw) return 'none';
     sw.getExtension('WEBGL_lose_context')?.loseContext();
     return 'software';

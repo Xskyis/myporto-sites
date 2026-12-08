@@ -36,8 +36,7 @@ export function setupMobileMenu({ menu, button, signal, onStateChange }: MobileM
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   const openIcon = button.querySelector('.menu-icon-open');
   const closeIcon = button.querySelector('.menu-icon-close');
-  let revision = 0;
-  let closing = false;
+  let finishClose: (() => void) | null = null;
 
   const focusables = () => Array.from(menu.querySelectorAll<HTMLElement>(
     'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])',
@@ -53,7 +52,7 @@ export function setupMobileMenu({ menu, button, signal, onStateChange }: MobileM
     menu.setAttribute('aria-hidden', 'true');
     openIcon?.classList.remove('hidden');
     closeIcon?.classList.add('hidden');
-    closing = false;
+    finishClose = null;
     scrollLock.release('mobile-menu');
     onStateChange();
   };
@@ -61,16 +60,15 @@ export function setupMobileMenu({ menu, button, signal, onStateChange }: MobileM
   const close = ({ immediate = false, restoreFocus = true, onComplete }: CloseOptions = {}) => {
     if (signal.aborted) return;
     const wasOpen = !menu.classList.contains('hidden');
-    const currentRevision = ++revision;
     gsap.killTweensOf(menu);
-    closing = true;
     const finish = () => {
-      if (signal.aborted || currentRevision !== revision) return;
+      if (signal.aborted || finishClose !== finish) return;
       resetClosedState();
       // At the desktop breakpoint the mobile toggle is display:none.
       if (wasOpen && restoreFocus && !desktop.matches) button.focus({ preventScroll: true });
       onComplete?.();
     };
+    finishClose = finish;
     if (immediate || reduced.matches || !wasOpen) {
       finish();
     } else {
@@ -80,8 +78,7 @@ export function setupMobileMenu({ menu, button, signal, onStateChange }: MobileM
 
   const open = () => {
     if (signal.aborted || desktop.matches) return;
-    ++revision;
-    closing = false;
+    finishClose = null;
     gsap.killTweensOf(menu);
     menu.classList.remove('hidden');
     menu.classList.add('flex');
@@ -101,7 +98,7 @@ export function setupMobileMenu({ menu, button, signal, onStateChange }: MobileM
   };
 
   button.addEventListener('click', () => {
-    if (menu.classList.contains('hidden') || closing) open();
+    if (menu.classList.contains('hidden') || finishClose) open();
     else close();
   }, { signal });
 
@@ -145,19 +142,17 @@ export function setupMobileMenu({ menu, button, signal, onStateChange }: MobileM
 
   reduced.addEventListener('change', () => {
     if (!reduced.matches || signal.aborted || menu.classList.contains('hidden')) return;
-    if (closing) {
-      close();
+    gsap.killTweensOf(menu);
+    if (finishClose) {
+      finishClose();
       return;
     }
     // A newly requested reduced-motion preference must stop the in-flight open tween
     // and leave the visible menu in its final state while preserving its scroll lock.
-    ++revision;
-    gsap.killTweensOf(menu);
     gsap.set(menu, { opacity: 1, y: 0 });
   }, { signal });
 
   signal.addEventListener('abort', () => {
-    ++revision;
     gsap.killTweensOf(menu);
     resetClosedState();
   }, { once: true });

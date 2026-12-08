@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { isSoftwareRenderer, detectWebGL, SOFTWARE_RENDERER } from '../../src/lib/three/webgl-tier';
 
 describe('isSoftwareRenderer', () => {
@@ -30,19 +30,22 @@ describe('SOFTWARE_RENDERER regex', () => {
 });
 
 describe('detectWebGL', () => {
-  beforeEach(() => {
-    // jsdom has no WebGL; ensure global canvas mock returns null
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([true, false])('rejects WebGL 1-only devices (allowSoftware: %s)', (allowSoftware) => {
+    const getContext = vi.fn((name: string) => name === 'webgl' ? { getExtension: () => null } : null);
+    vi.stubGlobal('document', { createElement: () => ({ getContext }) });
+    expect(detectWebGL({ allowSoftware })).toBe('none');
+    expect(getContext.mock.calls.map(([name]) => name)).toEqual(allowSoftware ? ['webgl2', 'webgl2'] : ['webgl2']);
   });
 
-  it('returns none/software (never hardware) when no WebGL context', () => {
-    // In a headless Node environment document.createElement('canvas')
-    // still exists (jsdom), getContext returns null → tier must not be hardware.
-    const tier = detectWebGL();
-    expect(['none', 'software']).toContain(tier);
-  });
-
-  it('respects allowSoftware flag shape without throwing', () => {
-    expect(() => detectWebGL({ allowSoftware: true })).not.toThrow();
-    expect(() => detectWebGL({ allowSoftware: false })).not.toThrow();
+  it.each([true, false])('releases the supported WebGL 2 probe (hardware: %s)', (hardware) => {
+    const loseContext = vi.fn();
+    const gl = { getExtension: (name: string) => name === 'WEBGL_lose_context' ? { loseContext } : null };
+    const getContext = (name: string, attrs?: WebGLContextAttributes) =>
+      name === 'webgl2' && (hardware || !attrs?.failIfMajorPerformanceCaveat) ? gl : null;
+    vi.stubGlobal('document', { createElement: () => ({ getContext }) });
+    expect(detectWebGL({ allowSoftware: !hardware })).toBe(hardware ? 'hardware' : 'software');
+    expect(loseContext).toHaveBeenCalledOnce();
   });
 });

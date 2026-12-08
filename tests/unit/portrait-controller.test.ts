@@ -24,6 +24,8 @@ let motion: MediaQueryList;
 let cleanup: (() => void) | undefined;
 let killTrigger: ReturnType<typeof vi.fn>;
 let disconnect: ReturnType<typeof vi.fn>;
+let heroInView: boolean;
+let intersect: (visible: boolean) => void;
 
 function setReducedMotion(matches: boolean) {
   Object.defineProperty(motion, 'matches', { value: matches, configurable: true });
@@ -40,8 +42,12 @@ beforeEach(() => {
     query.includes('prefers-reduced-motion') ? motion : { matches: false },
   ));
   disconnect = vi.fn();
+  heroInView = true;
   vi.stubGlobal('IntersectionObserver', class {
-    observe() {}
+    constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
+      intersect = (visible) => callback([{ isIntersecting: visible }]);
+    }
+    observe() { intersect(heroInView); }
     disconnect = disconnect;
   });
   killTrigger = vi.fn();
@@ -72,6 +78,66 @@ const flushImports = () => vi.dynamicImportSettled();
 const portraitState = () => document.getElementById('portrait-particles')?.dataset.state;
 
 describe('portrait motion preference lifecycle', () => {
+  it.each([true, false])('waits for both viewport and splash (reveal first: %s)', async (revealFirst) => {
+    heroInView = false;
+    document.documentElement.classList.remove('no-splash');
+    document.body.insertAdjacentHTML('afterbegin', '<div id="splash-screen"></div>');
+    const { handle, initialized, initPortrait, download } = await mount();
+    const { detectWebGL } = await import('../../src/lib/three/webgl-tier');
+    const reveal = () => window.dispatchEvent(new Event('splash:hero-reveal'));
+    if (revealFirst) reveal();
+    else intersect(true);
+    expect(detectWebGL).not.toHaveBeenCalled();
+    if (revealFirst) intersect(true);
+    else reveal();
+    intersect(true);
+    download.resolve({ initPortrait });
+    initialized.resolve(handle);
+    await flushImports();
+    expect(detectWebGL).toHaveBeenCalledOnce();
+    expect(initPortrait).toHaveBeenCalledOnce();
+    expect(handle.setActive).toHaveBeenLastCalledWith(true);
+    intersect(false);
+    expect(handle.setActive).toHaveBeenLastCalledWith(false);
+  });
+
+  it('waits for a visible tab and rechecks the viewport after the module import', async () => {
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    const { handle, initialized, initPortrait, download } = await mount();
+    const { detectWebGL } = await import('../../src/lib/three/webgl-tier');
+    expect(detectWebGL).not.toHaveBeenCalled();
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(detectWebGL).toHaveBeenCalledOnce();
+    intersect(false);
+    download.resolve({ initPortrait });
+    initialized.resolve(handle);
+    await flushImports();
+    expect(initPortrait).not.toHaveBeenCalled();
+    intersect(true);
+    await flushImports();
+    expect(initPortrait).toHaveBeenCalledOnce();
+  });
+
+  it('aborts an offscreen point download and ignores its result after reentry', async () => {
+    const { handle, initialized, initPortrait, download } = await mount();
+    download.resolve({ initPortrait });
+    await vi.waitFor(() => expect(initPortrait).toHaveBeenCalledOnce());
+    const first = initPortrait.mock.calls[0][1];
+    intersect(false);
+    expect(first.signal?.aborted).toBe(true);
+    const nextHandle = makeHandle();
+    initPortrait.mockResolvedValue(nextHandle);
+    intersect(true);
+    initialized.resolve(handle);
+    await flushImports();
+    first.onReady?.();
+    expect(handle.dispose).toHaveBeenCalledOnce();
+    expect(handle.setActive).not.toHaveBeenCalled();
+    expect(nextHandle.setActive).toHaveBeenLastCalledWith(true);
+    expect(portraitState()).not.toBe('live');
+  });
+
   it('restores fallback and disposes the live portrait when its WebGL context is lost', async () => {
     const { handle, initialized, initPortrait, download } = await mount();
     download.resolve({ initPortrait });

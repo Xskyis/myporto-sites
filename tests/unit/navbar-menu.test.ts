@@ -197,7 +197,7 @@ describe('mobile navbar lifecycle', () => {
     expect(document.activeElement).toBe(button);
   });
 
-  it('hands focus to the navigation destination without a competing scroll', () => {
+  it.each([false, true])('hands focus to the destination once (reduce motion during close: %s)', (changeMotion) => {
     const { close, menu, button } = mount();
     const target = document.getElementById('about')!;
     const focus = vi.spyOn(target, 'focus');
@@ -209,12 +209,14 @@ describe('mobile navbar lifecycle', () => {
     } });
     expect(document.activeElement).toBe(menu.querySelector('a'));
 
+    if (changeMotion) reduced.change(true);
     animation.complete[0]();
 
     expect(menu.classList.contains('hidden')).toBe(true);
     expect(document.activeElement).toBe(target);
     expect(target.getAttribute('tabindex')).toBe('-1');
     expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(focus).toHaveBeenCalledTimes(1);
     expect(scroll).toHaveBeenCalledOnce();
     target.querySelector('a')!.focus();
     expect(target.hasAttribute('tabindex')).toBe(false);
